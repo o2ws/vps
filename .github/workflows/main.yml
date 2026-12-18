@@ -1,40 +1,63 @@
-name: VPS
+name: IPTV VPS
+
 on:
   workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: iptv-vps
+  cancel-in-progress: true
+
 jobs:
-  secure-vps:
+  iptv-vps:
     runs-on: ubuntu-latest
     timeout-minutes: 350
+
     steps:
-      - name: Install & Configure SSH
-        run: |
-          sudo apt update -y
-          sudo apt install -y openssh-server
-          sudo systemctl enable ssh
-          sudo systemctl start ssh
-          echo 'root:admin@123' | sudo chpasswd
-          echo "PermitRootLogin yes" | sudo tee -a /etc/ssh/sshd_config
-          sudo service ssh restart
-          echo "✅ SSH User: root | Pass: admin@123"
+      - name: Checkout repository
+        uses: actions/checkout@v4
 
-      - name: Install Tailscale
+      - name: Install system packages
         run: |
+          sudo apt-get update
+          sudo apt-get install -y ffmpeg python3 python3-venv python3-pip curl
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install Python dependencies
+        run: |
+          python -m venv .venv
+          .venv/bin/python -m pip install --upgrade pip
+          .venv/bin/python -m pip install uvicorn starlette jinja2 python-multipart requests httpx psutil
+
+      - name: Connect Tailscale
+        env:
+          TAILSCALE_AUTH_KEY: ${{ secrets.TAILSCALE_AUTH_KEY }}
+        run: |
+          if [ -z "$TAILSCALE_AUTH_KEY" ]; then
+            echo "::error::Add TAILSCALE_AUTH_KEY in GitHub Secrets."
+            exit 1
+          fi
           curl -fsSL https://tailscale.com/install.sh | sh
-          sudo tailscale up --authkey=${{ secrets.TAILSCALE_AUTH_KEY }} --hostname=vps
-          TSIP=$(tailscale ip -4 | head -n 1)
-          echo "TAILSCALE_IP=$TSIP" >> $GITHUB_ENV
-          echo "✅ Tailscale IP: $TSIP"
+          sudo tailscale up --auth-key="$TAILSCALE_AUTH_KEY" --hostname="iptv-${GITHUB_RUN_ID}" --accept-dns=false
+          echo "Tailscale IPv4:"
+          sudo tailscale ip -4
 
-      - name: Verify SSH Access
+      - name: Start IPTV panel
+        env:
+          ADMIN_PASSWORD: ${{ secrets.ADMIN_PASSWORD }}
+          CLOUDFLARE_TUNNEL_TOKEN: ${{ secrets.CLOUDFLARE_TUNNEL_TOKEN }}
+          PYTHONUNBUFFERED: "1"
         run: |
-          echo "Tailscale VPS ready!"
-          echo "IP: $env:TAILSCALE_IP"
-          echo "User: root"
-          echo "Pass: admin@123"
-
-      - name: Keep VPS Alive
-        run: |
-          while true; do
-            echo "[$(date)] VPS running..."
-            sleep 300
-          done
+          if [ ! -f "main_domain.py" ]; then
+            echo "::error::main_domain.py must be in the repository root."
+            exit 1
+          fi
+          echo "Starting panel on port 8080."
+          echo "Use the Tailscale IPv4 shown above and port 8080 to reach it from your tailnet."
+          .venv/bin/python -u main_domain.py
