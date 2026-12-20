@@ -4,7 +4,7 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: read
+  contents: write
 
 concurrency:
   group: iptv-vps
@@ -22,7 +22,7 @@ jobs:
       - name: Install system packages
         run: |
           sudo apt-get update
-          sudo apt-get install -y ffmpeg python3 python3-venv python3-pip curl
+          sudo apt-get install -y ffmpeg python3 python3-venv python3-pip curl openssl
 
       - name: Set up Python
         uses: actions/setup-python@v5
@@ -34,6 +34,50 @@ jobs:
           python -m venv .venv
           .venv/bin/python -m pip install --upgrade pip
           .venv/bin/python -m pip install uvicorn starlette jinja2 python-multipart requests httpx psutil
+
+      - name: Restore encrypted panel backup
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BACKUP_PASS: ${{ secrets.TAILSCALE_AUTH_KEY }}
+          CUSTOM_DOMAIN: ${{ vars.CUSTOM_DOMAIN || 'https://aboud1.cc.cd' }}
+          CLOUDFLARE_TUNNEL_TOKEN: ${{ vars.CLOUDFLARE_TUNNEL_TOKEN || secrets.CLOUDFLARE_TUNNEL_TOKEN }}
+        run: |
+          mkdir -p data
+          if [ -z "$BACKUP_PASS" ]; then
+            echo "No BACKUP_PASS available, skipping restore."
+            exit 0
+          fi
+          if gh release download panel-backup --pattern "panel-data.tar.gz.enc" --dir /tmp --clobber 2>/dev/null; then
+            echo "Found encrypted backup! Restoring data/..."
+            if openssl enc -d -aes-256-cbc -pbkdf2 -pass env:BACKUP_PASS -in /tmp/panel-data.tar.gz.enc -out /tmp/panel-data.tar.gz 2>/dev/null; then
+              tar -xzf /tmp/panel-data.tar.gz -C .
+              rm -f /tmp/panel-data.tar.gz /tmp/panel-data.tar.gz.enc
+              echo "✅ Backup restored successfully."
+              # Always keep active domain & tunnel token synced with Telegram bot vars
+              .venv/bin/python - <<'PY'
+import json, os
+p = "data/panel.json"
+if os.path.exists(p):
+    with open(p, "r", encoding="utf-8") as f:
+        d = json.load(f)
+    s = d.setdefault("settings", {})
+    dom = os.environ.get("CUSTOM_DOMAIN", "").strip().rstrip("/")
+    tok = os.environ.get("CLOUDFLARE_TUNNEL_TOKEN", "").strip()
+    if dom:
+        s["custom_domain"] = dom
+    if tok:
+        s["cloudflare_tunnel_token"] = tok
+    with open(p, "w", encoding="utf-8") as f:
+        json.dump(d, f, ensure_ascii=False, indent=2)
+    print("Synced custom_domain & cloudflared token into restored panel.json")
+PY
+            else
+              echo "⚠️ Could not decrypt backup (key mismatch?), starting fresh."
+              rm -f /tmp/panel-data.tar.gz /tmp/panel-data.tar.gz.enc
+            fi
+          else
+            echo "No existing panel-backup release yet — starting fresh."
+          fi
 
       - name: Connect Tailscale
         env:
@@ -48,8 +92,10 @@ jobs:
           echo "Tailscale IPv4:"
           sudo tailscale ip -4
 
-      - name: Start IPTV panel
+      - name: Start IPTV panel with auto-backup (every 5 min)
         env:
+          GH_TOKEN: ${{ github.token }}
+          BACKUP_PASS: ${{ secrets.TAILSCALE_AUTH_KEY }}
           ADMIN_PASSWORD: ${{ secrets.ADMIN_PASSWORD }}
           CUSTOM_DOMAIN: ${{ vars.CUSTOM_DOMAIN || 'https://aboud1.cc.cd' }}
           CLOUDFLARE_TUNNEL_TOKEN: ${{ vars.CLOUDFLARE_TUNNEL_TOKEN || secrets.CLOUDFLARE_TUNNEL_TOKEN }}
@@ -59,6 +105,61 @@ jobs:
             echo "::error::main_domain.py must be in the repository root."
             exit 1
           fi
+
+          backup_panel() {
+            [ -z "$BACKUP_PASS" ] && return 0
+            TARGETS=""
+            [ -f "data/panel.json" ] && TARGETS="$TARGETS data/panel.json"
+            [ -f "data/panel.db" ] && TARGETS="$TARGETS data/panel.db"
+            [ -d "data/logos" ] && TARGETS="$TARGETS data/logos"
+            [ -d "data/drm_keys" ] && TARGETS="$TARGETS data/drm_keys"
+            [ -z "$TARGETS" ] && return 0
+
+            tar -czf /tmp/panel-data.tar.gz $TARGETS 2>/dev/null || return 0
+            openssl enc -aes-256-cbc -pbkdf2 -salt -pass env:BACKUP_PASS -in /tmp/panel-data.tar.gz -out /tmp/panel-data.tar.gz.enc 2>/dev/null || { rm -f /tmp/panel-data.tar.gz; return 0; }
+            rm -f /tmp/panel-data.tar.gz
+
+            if ! gh release view panel-backup >/dev/null 2>&1; then
+              gh release create panel-backup --title "Panel Data Backup (Encrypted)" --notes "Automated encrypted backup of IPTV panel data (channels, Xtream, settings, logos, DRM keys)." >/dev/null 2>&1 || true
+            fi
+            gh release upload panel-backup /tmp/panel-data.tar.gz.enc --clobber >/dev/null 2>&1 && echo "[backup] Saved encrypted panel backup at $(date -u +%H:%M:%S)" || echo "[backup] Upload failed"
+            rm -f /tmp/panel-data.tar.gz.enc
+          }
+
+          (
+            sleep 90
+            while true; do
+              backup_panel
+              sleep 300
+            done
+          ) &
+          BACKUP_PID=$!
+          trap "kill $BACKUP_PID 2>/dev/null || true; backup_panel" EXIT
+
           echo "Starting panel on port 8080."
           echo "Use the Tailscale IPv4 shown above and port 8080 to reach it from your tailnet."
           .venv/bin/python -u main_domain.py
+
+      - name: Final encrypted backup on stop
+        if: always()
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BACKUP_PASS: ${{ secrets.TAILSCALE_AUTH_KEY }}
+        run: |
+          [ -z "$BACKUP_PASS" ] && exit 0
+          TARGETS=""
+          [ -f "data/panel.json" ] && TARGETS="$TARGETS data/panel.json"
+          [ -f "data/panel.db" ] && TARGETS="$TARGETS data/panel.db"
+          [ -d "data/logos" ] && TARGETS="$TARGETS data/logos"
+          [ -d "data/drm_keys" ] && TARGETS="$TARGETS data/drm_keys"
+          [ -z "$TARGETS" ] && exit 0
+
+          tar -czf /tmp/panel-data.tar.gz $TARGETS 2>/dev/null || exit 0
+          openssl enc -aes-256-cbc -pbkdf2 -salt -pass env:BACKUP_PASS -in /tmp/panel-data.tar.gz -out /tmp/panel-data.tar.gz.enc 2>/dev/null || exit 0
+          rm -f /tmp/panel-data.tar.gz
+
+          if ! gh release view panel-backup >/dev/null 2>&1; then
+            gh release create panel-backup --title "Panel Data Backup (Encrypted)" --notes "Automated encrypted backup of IPTV panel data." >/dev/null 2>&1 || true
+          fi
+          gh release upload panel-backup /tmp/panel-data.tar.gz.enc --clobber && echo "✅ Final backup uploaded." || echo "⚠️ Final backup upload skipped."
+          rm -f /tmp/panel-data.tar.gz.enc
