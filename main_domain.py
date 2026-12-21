@@ -585,7 +585,6 @@ class JsonDB:
                     }
                     for pk, pv in p2p_defaults.items():
                         cls._data["settings"].setdefault(pk, pv)
-                    cls._ensure_default_channels()
                     cls.save()
                     return
                 except Exception as e:
@@ -597,47 +596,7 @@ class JsonDB:
                 return
 
             cls._init_defaults()
-            cls._ensure_default_channels()
             cls.save()
-
-    @classmethod
-    def _ensure_default_channels(cls):
-        """Ensure pre-configured auto-start channels exist in panel.json."""
-        defaults = [
-            {
-                "name": "MAX PIus 1",
-                "slug": "max_plus_1",
-                "source_url": "http://go8knm.optikl.ink/O/live/8/8/7256.m3u8",
-                "rtmp_push_url": "rtmp://vsu.okcdn.ru/input/18219321335431_21519509752455_ywzu4tu5du",
-                "logo_url": "https://up6.cc/2026/12/179759607930711.png",
-                "logo_mode": "fullscreen",
-                "transcode_mode": "copy",
-                "audio_codec": "aac",
-                "auto_restart": 1,
-                "auto_start": 1,
-            },
-            {
-                "name": "MAX PIus 2",
-                "slug": "max_plus_2",
-                "source_url": "http://go8knm.optikl.ink/O/live/8/8/55414.m3u8",
-                "rtmp_push_url": "rtmp://vsu.okcdn.ru/input/18130709061255_21360196061831_3hap2utpx4",
-                "logo_url": "https://up6.cc/2026/12/17975960793922.png",
-                "logo_mode": "fullscreen",
-                "transcode_mode": "copy",
-                "audio_codec": "aac",
-                "auto_restart": 1,
-                "auto_start": 1,
-            },
-        ]
-        existing_slugs = {str(c.get("slug", "")).strip() for c in cls._data.get("channels", [])}
-        next_id = max([c.get("id", 0) for c in cls._data.get("channels", [])], default=0) + 1
-        for d in defaults:
-            if d["slug"] not in existing_slugs:
-                rec = cls._build_channel_record(next_id, d)
-                rec["auto_start"] = 1
-                cls._data["channels"].append(rec)
-                existing_slugs.add(d["slug"])
-                next_id += 1
 
     @classmethod
     def _init_defaults(cls):
@@ -766,47 +725,7 @@ class JsonDB:
         except Exception as e:
             print(f"[!] Migration from SQLite to JSON failed: {e}")
             cls._init_defaults()
-            cls._ensure_default_channels()
             cls.save()
-
-    @classmethod
-    def _ensure_default_channels(cls):
-        """Ensure pre-configured auto-start channels exist in panel.json."""
-        defaults = [
-            {
-                "name": "MAX PIus 1",
-                "slug": "max_plus_1",
-                "source_url": "http://go8knm.optikl.ink/O/live/8/8/7256.m3u8",
-                "rtmp_push_url": "rtmp://vsu.okcdn.ru/input/18219321335431_21519509752455_ywzu4tu5du",
-                "logo_url": "https://up6.cc/2026/12/179759607930711.png",
-                "logo_mode": "fullscreen",
-                "transcode_mode": "copy",
-                "audio_codec": "aac",
-                "auto_restart": 1,
-                "auto_start": 1,
-            },
-            {
-                "name": "MAX PIus 2",
-                "slug": "max_plus_2",
-                "source_url": "http://go8knm.optikl.ink/O/live/8/8/55414.m3u8",
-                "rtmp_push_url": "rtmp://vsu.okcdn.ru/input/18130709061255_21360196061831_3hap2utpx4",
-                "logo_url": "https://up6.cc/2026/12/17975960793922.png",
-                "logo_mode": "fullscreen",
-                "transcode_mode": "copy",
-                "audio_codec": "aac",
-                "auto_restart": 1,
-                "auto_start": 1,
-            },
-        ]
-        existing_slugs = {str(c.get("slug", "")).strip() for c in cls._data.get("channels", [])}
-        next_id = max([c.get("id", 0) for c in cls._data.get("channels", [])], default=0) + 1
-        for d in defaults:
-            if d["slug"] not in existing_slugs:
-                rec = cls._build_channel_record(next_id, d)
-                rec["auto_start"] = 1
-                cls._data["channels"].append(rec)
-                existing_slugs.add(d["slug"])
-                next_id += 1
 
     @classmethod
     def check_reload(cls):
